@@ -5,11 +5,46 @@ That is deliberate for now -- once we put this in Docker, the reset will
 become a useful lesson about containers.
 """
 
+import asyncio
+import contextlib
+import os
+
+import httpx
 from fastapi import FastAPI, HTTPException, Response, status
 
 from schemas import Item, ItemCreate, ItemUpdate
 
-app = FastAPI(title="Items API", version="0.1.0")
+# --------------------------------------------------------------------------
+# Keep-alive self-ping
+# --------------------------------------------------------------------------
+
+# Ping our own /health endpoint every 5 minutes so the process stays busy.
+PING_INTERVAL = 300  # seconds
+SELF_URL = os.getenv("SELF_URL", "http://127.0.0.1:8000/health")
+
+
+async def keep_alive() -> None:
+    """Call SELF_URL every PING_INTERVAL seconds until cancelled."""
+    async with httpx.AsyncClient() as client:
+        while True:
+            await asyncio.sleep(PING_INTERVAL)
+            try:
+                await client.get(SELF_URL, timeout=10)
+            except Exception:
+                # Never let one failed ping kill the loop.
+                pass
+
+
+@contextlib.asynccontextmanager
+async def lifespan(app: FastAPI):
+    task = asyncio.create_task(keep_alive())
+    try:
+        yield
+    finally:
+        task.cancel()
+
+
+app = FastAPI(title="Items API", version="0.1.0", lifespan=lifespan)
 
 
 # --------------------------------------------------------------------------
@@ -29,6 +64,12 @@ _next_id: int = 1
 @app.get("/")
 def root() -> dict[str, str]:
     """Health check, so the root URL is not a bare 404."""
+    return {"status": "ok"}
+
+
+@app.get("/health")
+def health() -> dict[str, str]:
+    """Health check used by the keep-alive self-ping."""
     return {"status": "ok"}
 
 
